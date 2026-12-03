@@ -82,6 +82,42 @@ TOOLS = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "restart_vm",
+            "description": (
+                "Restart a stopped VM — sets its status to 'running' and refreshes last_active. "
+                "Only call this after the user has confirmed the action. "
+                "Returns an error if the VM is already running."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "vm_id": {"type": "string", "description": "The VM ID to restart, e.g. 'vm-002'."},
+                },
+                "required": ["vm_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stop_vm",
+            "description": (
+                "Stop a running VM — sets its status to 'stopped'. "
+                "Only call this after the user has confirmed the action. "
+                "Returns an error if the VM is already stopped."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "vm_id": {"type": "string", "description": "The VM ID to stop, e.g. 'vm-001'."},
+                },
+                "required": ["vm_id"],
+            },
+        },
+    },
 ]
 
 
@@ -106,6 +142,10 @@ class ToolDispatcher:
                 return self._get_vm_metrics(args), None
             elif tool_name == "list_projects":
                 return self._list_projects(), None
+            elif tool_name == "restart_vm":
+                return self._restart_vm(args), None
+            elif tool_name == "stop_vm":
+                return self._stop_vm(args), None
             else:
                 raise ValueError(f"unknown tool '{tool_name}'")
 
@@ -177,6 +217,16 @@ class ToolDispatcher:
 
     def _list_projects(self) -> str:
         r = self._client.get("/projects")
+        r.raise_for_status()
+        return r.text
+
+    def _restart_vm(self, args: dict) -> str:
+        r = self._client.post(f"/vms/{self._vm_id(args)}/restart")
+        r.raise_for_status()
+        return r.text
+
+    def _stop_vm(self, args: dict) -> str:
+        r = self._client.post(f"/vms/{self._vm_id(args)}/stop")
         r.raise_for_status()
         return r.text
 

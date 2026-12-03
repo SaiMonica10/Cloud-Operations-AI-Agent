@@ -63,3 +63,14 @@ VM_METRICS = {
 
 def find_vm(vm_id: str):
     return next((v for v in VMS if v["vm_id"] == vm_id), None)
+
+
+def set_vm_status(vm_id: str, new_status: str) -> bool:
+    """Mutate a VM's status in place. Returns False if vm_id not found."""
+    vm = find_vm(vm_id)
+    if vm is None:
+        return False
+    vm["status"] = new_status
+    if new_status == "running":
+        VM_ACTIVITY[vm_id]["last_active"] = _ago(0)
+    return True
