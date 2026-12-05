@@ -10,17 +10,30 @@ import os
 os.environ["OPENROUTER_MODEL"] = "test/model"
 os.environ["OPENROUTER_API_KEY"] = "test-key"
 
+import copy
 from types import SimpleNamespace as NS
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from mock_api.data import synthetic
 from mock_api.main import app
 from agent.tools import ToolDispatcher
 
 
 # ---------- mock API ----------
+
+@pytest.fixture(autouse=True)
+def reset_mock_data():
+    """restart_vm / stop_vm mutate the in-memory data; restore it so tests don't leak state."""
+    vms = copy.deepcopy(synthetic.VMS)
+    activity = copy.deepcopy(synthetic.VM_ACTIVITY)
+    yield
+    # Restore in place: the routers hold references to these same objects
+    synthetic.VMS[:] = vms
+    synthetic.VM_ACTIVITY.clear()
+    synthetic.VM_ACTIVITY.update(activity)
 
 @pytest.fixture
 def api_client():
@@ -50,11 +63,18 @@ class FlakyClient:
         self._real = TestClient(app)
         self._left = ok_calls
 
-    def get(self, *args, **kwargs):
+    def _check(self):
         if self._left == 0:
             raise httpx.ConnectError("Connection refused")
         self._left -= 1
+
+    def get(self, *args, **kwargs):
+        self._check()
         return self._real.get(*args, **kwargs)
+
+    def post(self, *args, **kwargs):
+        self._check()
+        return self._real.post(*args, **kwargs)
 
     def close(self):
         self._real.close()
