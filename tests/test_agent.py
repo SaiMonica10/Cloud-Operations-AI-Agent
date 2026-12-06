@@ -152,6 +152,102 @@ def test_token_usage_is_recorded_in_trace(make_agent):
     assert load_trace(trace_path)["token_usage"] == {"prompt_tokens": 300, "completion_tokens": 30, "total_tokens": 330}
 
 
+# ---------- action tools ----------
+
+def vm_status(vm_id):
+    return TestClient(app).get(f"/vms/{vm_id}/activity").json()["status"]
+
+
+def test_restart_single_vm(make_agent):
+    agent = make_agent([
+        llm_tools(tool_call("c1", "restart_vm", '{"vm_id": "vm-002"}')),
+        llm_answer("Restarted vm-002 (db-server-01). It is now running."),
+    ])
+
+    answer, trace_path = agent.run("Restart vm-002")
+
+    assert "vm-002" in answer
+    trace = load_trace(trace_path)
+    assert trace["success"] is True
+    assert [s["tool"] for s in steps_of(trace, "tool_call")] == ["restart_vm"]
+    assert steps_of(trace, "error") == []
+    assert vm_status("vm-002") == "running"
+
+
+def test_stop_single_vm(make_agent):
+    agent = make_agent([
+        llm_tools(tool_call("c1", "stop_vm", '{"vm_id": "vm-001"}')),
+        llm_answer("Stopped vm-001 (web-server-01)."),
+    ])
+
+    _, trace_path = agent.run("Stop vm-001")
+
+    assert load_trace(trace_path)["success"] is True
+    assert vm_status("vm-001") == "stopped"
+
+
+@pytest.mark.parametrize("tool, vm_id, already", [
+    ("restart_vm", "vm-001", "already running"),
+    ("stop_vm", "vm-002", "already stopped"),
+])
+def test_action_on_vm_already_in_target_state_is_recoverable(make_agent, tool, vm_id, already):
+    agent = make_agent([
+        llm_tools(tool_call("c1", tool, json.dumps({"vm_id": vm_id}))),
+        llm_answer(f"{vm_id} is {already}, nothing to do."),
+    ])
+
+    _, trace_path = agent.run(f"{tool} {vm_id}")
+
+    trace = load_trace(trace_path)
+    assert trace["success"] is True   # 409 goes back to the LLM, the run doesn't crash
+    error = steps_of(trace, "error")[0]
+    assert error["source"] == f"tool:{tool}"
+    # The LLM was shown the 409 message so it can explain it to the user
+    tool_msgs = [m["content"] for m in agent.llm.received[-1] if m["role"] == "tool"]
+    assert already in json.loads(tool_msgs[-1])["error"]
+
+
+def test_bulk_action_waits_for_confirmation(make_agent):
+    stopped_alpha = ["vm-002", "vm-003"]
+    agent = make_agent([
+        # Turn 1: look up affected VMs, then ask instead of acting
+        llm_tools(tool_call("c1", "list_vms", '{"status": "stopped", "project_id": "project-alpha"}')),
+        llm_answer("This will restart vm-002 and vm-003. Do you want to proceed?"),
+        # Turn 2: user confirmed, now act
+        llm_tools(*[tool_call(f"r{i}", "restart_vm", json.dumps({"vm_id": v})) for i, v in enumerate(stopped_alpha)]),
+        llm_answer("Restarted vm-002 and vm-003."),
+    ])
+    context = ConversationContext(SYSTEM_PROMPT)
+
+    _, trace1 = agent.run("Restart all stopped VMs in Project Alpha", context)
+
+    assert [s["tool"] for s in steps_of(load_trace(trace1), "tool_call")] == ["list_vms"]
+    assert all(vm_status(v) == "stopped" for v in stopped_alpha)   # nothing changed before confirmation
+
+    _, trace2 = agent.run("Yes, go ahead", context)
+
+    assert [s["tool"] for s in steps_of(load_trace(trace2), "tool_call")] == ["restart_vm", "restart_vm"]
+    assert all(vm_status(v) == "running" for v in stopped_alpha)
+
+
+def test_api_failure_during_action(make_agent):
+    agent = make_agent(
+        [
+            llm_tools(tool_call("c1", "list_vms", '{"project_id": "project-alpha"}')),
+            llm_tools(tool_call("c2", "restart_vm", '{"vm_id": "vm-002"}')),
+        ],
+        http_client_factory=lambda: FlakyClient(ok_calls=1),   # list works, restart hits a dead API
+    )
+    context = ConversationContext(SYSTEM_PROMPT)
+    history_before = len(context.messages)
+
+    with pytest.raises(APIUnavailableError):
+        agent.run("Restart vm-002", context)
+
+    assert len(context.messages) == history_before
+    assert vm_status("vm-002") == "stopped"
+
+
 # ---------- LLM client ----------
 
 def test_llm_retries_with_backoff_then_gives_up(monkeypatch):
